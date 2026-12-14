@@ -112,6 +112,13 @@ jobs:
           if pgrep -fl 'com\.mirth\.connect\.server\.launcher|Applications/Open Integration Engine/'; then echo "the 4.7.0 engine is still running"; exit 1; fi
           echo "no engine running before the swap"
 
+      - name: Control, 4.7.0 on Derby under launchd, stopped the same way (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          bash .github/os-check/service.sh start
+          bash .github/os-check/service.sh stop
+          sudo grep -h -E 'shutting down|successfully started' "$OIE_HOME/logs/mirth.log" | cut -c1-200 || true
+
       - name: Swap in the branch's engine
         run: |
           if [ "$RUNNER_OS" = macOS ]; then
@@ -129,12 +136,14 @@ jobs:
           if [ "$RUNNER_OS" = Windows ]; then powershell.exe -NoProfile -ExecutionPolicy Bypass -File .github/os-check/service.ps1 stop; else bash .github/os-check/service.sh stop; fi
           python .github/os-check/engine_check.py stopped "$OIE_HOME"
       - name: Second start, data back
+        if: ${{ !cancelled() }}
         run: |
           if [ "$RUNNER_OS" = Windows ]; then powershell.exe -NoProfile -ExecutionPolicy Bypass -File .github/os-check/service.ps1 start; else bash .github/os-check/service.sh start; fi
           python .github/os-check/engine_check.py after-restart "$OIE_HOME"
-      - name: Final stop, database closed
+      - name: Final stop, database closed (Windows the service; macOS SIGTERM straight to the engine)
+        if: ${{ !cancelled() }}
         run: |
-          if [ "$RUNNER_OS" = Windows ]; then powershell.exe -NoProfile -ExecutionPolicy Bypass -File .github/os-check/service.ps1 stop; else bash .github/os-check/service.sh stop; fi
+          if [ "$RUNNER_OS" = Windows ]; then powershell.exe -NoProfile -ExecutionPolicy Bypass -File .github/os-check/service.ps1 stop; else bash .github/os-check/service.sh term; fi
           python .github/os-check/engine_check.py stopped "$OIE_HOME"
 
       - name: Collect logs
@@ -175,7 +184,8 @@ jobs:
           path: branch
       - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6.0.1
         with:
-          distribution: temurin
+          # Microsoft's OpenJDK, since Temurin has no Java 17 for Windows ARM64.
+          distribution: microsoft
           # The build asks for a Java 17 toolchain; 21 (listed last) runs Gradle.
           java-version: |
             17

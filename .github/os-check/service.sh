@@ -4,13 +4,24 @@
 # macOS: the launchd daemon com.oie.oieservice from /Library/LaunchDaemons; bootstrap starts it (RunAtLoad),
 # bootout stops it. launchd sends SIGKILL if the job has not exited within its ExitTimeOut after SIGTERM (the
 # plist's value, or launchd's own default), so the stop time is printed.
-# Usage: service.sh start|stop
+# Usage: service.sh start|stop|term   (term: SIGTERM straight to the engine process, no launchd timeout)
 set -euo pipefail
 action=$1
 
 started=$(date +%s)
 engine_running() { pgrep -f 'com\.mirth\.connect\.server\.launcher|Applications/Open Integration Engine/' >/dev/null; }
 port_open() { nc -z 127.0.0.1 8443 >/dev/null 2>&1; }
+since=$(date '+%Y-%m-%d %H:%M:%S')
+launchd_log() {
+    echo "--- launchd's log for com.oie.oieservice since $since:"
+    sudo log show --start "$since" --style compact --predicate 'eventMessage CONTAINS "com.oie.oieservice"' 2>/dev/null | grep -v '^Timestamp' | tail -25 || true
+}
+wait_gone() {
+    for _ in $(seq 1 300); do engine_running || break; sleep 1; done
+    if engine_running; then echo "the engine process is still running"; exit 1; fi
+    echo "stopped: engine process gone after $(( $(date +%s) - started )) s"
+    launchd_log
+}
 
 if [ "$action" = start ]; then
     sudo launchctl bootstrap system /Library/LaunchDaemons/com.oie.oieservice.plist
@@ -21,10 +32,14 @@ if [ "$action" = start ]; then
     echo "started: port 8443 open after $(( $(date +%s) - started )) s"
 elif [ "$action" = stop ]; then
     sudo launchctl bootout system/com.oie.oieservice
-    for _ in $(seq 1 300); do engine_running || break; sleep 1; done
-    if engine_running; then echo "the engine process is still running"; exit 1; fi
-    echo "stopped: engine process gone after $(( $(date +%s) - started )) s"
+    wait_gone
+elif [ "$action" = term ]; then
+    pids=$(pgrep -f 'Applications/Open Integration Engine/oieservice' || true)
+    [ -n "$pids" ] || { echo "no engine process to stop"; exit 1; }
+    echo "SIGTERM to $pids"
+    sudo kill -TERM $pids
+    wait_gone
 else
-    echo "usage: service.sh start|stop" >&2
+    echo "usage: service.sh start|stop|term" >&2
     exit 2
 fi
