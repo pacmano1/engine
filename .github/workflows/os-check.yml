@@ -1,0 +1,204 @@
+# Test branch only, not part of the H2 pull request: runs the branch's engine on Windows and macOS.
+# The engine is installed with the real 4.7.0 installer (with its Java), the branch's files are swapped in as an
+# upgrade swaps the program files, and the engine runs as the installed service: start, channel and messages,
+# stop, start again with the data back.
+name: H2 engine on Windows and macOS
+
+on:
+  push:
+    branches:
+      - derby-to-h2-os-check
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build the branch's engine
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6.0.1
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Build without tests
+        run: ./gradlew clean build -x test -x signSetupJars --console=plain
+      - name: Pack server/setup
+        run: tar -C server/setup -czf "$RUNNER_TEMP/setup.tar.gz" .
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: setup
+          path: ${{ runner.temp }}/setup.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  installed:
+    name: Installed engine, ${{ matrix.name }}
+    needs: build
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Windows x64, runner: windows-2025, media: oie_windows-x64_4_7_0-with-JRE.exe }
+          - { name: Windows ARM64, runner: windows-11-arm, media: oie_windows-arm64_4_7_0-with-JRE.exe }
+          - { name: macOS Apple silicon, runner: macos-15, media: oie_macos_4_7_0-aarch-with-JRE.dmg }
+          - { name: macOS Intel, runner: macos-15-intel, media: oie_macos_4_7_0-x86-with-JRE.dmg }
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+      CHANNEL_XML: ci/tests/110-hl7-no-op/channels/01-hl7-no-op/channel.xml
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: setup
+          path: ${{ runner.temp }}/artifact
+      - name: Unpack the branch's engine
+        run: |
+          mkdir "$RUNNER_TEMP/setup"
+          tar -C "$RUNNER_TEMP/setup" -xzf "$RUNNER_TEMP/artifact/setup.tar.gz"
+          ls "$RUNNER_TEMP/setup"
+      - name: Download the 4.7.0 installer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download v4.7.0 -R OpenIntegrationEngine/engine -p "${{ matrix.media }}" -p sha256sums -D "$RUNNER_TEMP/media"
+          cd "$RUNNER_TEMP/media"
+          grep " \*\?${{ matrix.media }}\$" sha256sums | sed 's/ \*/  /' | sha256sum -c -
+
+      - name: Install 4.7.0 (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $media = Join-Path $env:RUNNER_TEMP "media\${{ matrix.media }}"
+          $p = Start-Process -FilePath $media -ArgumentList '-q -dir "C:\Program Files\Open Integration Engine"' -Wait -PassThru
+          "installer exit: $($p.ExitCode)"
+          if ($p.ExitCode -ne 0) { exit 1 }
+          $svc = Get-CimInstance Win32_Service | Where-Object { $_.PathName -like '*Open Integration Engine*oieservice.exe*' }
+          if (-not $svc) { "No service runs oieservice.exe"; exit 1 }
+          $svc | Format-List Name,DisplayName,PathName,StartMode,StartName,State
+          "OIE_SERVICE=$($svc.Name)" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          "OIE_HOME=C:\Program Files\Open Integration Engine" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          if ($svc.State -ne 'Stopped') { Stop-Service -Name $svc.Name -Force; (Get-Service -Name $svc.Name).WaitForStatus('Stopped', '00:05:00') }
+          "service state before the swap: $((Get-Service -Name $svc.Name).Status)"
+
+      - name: Install 4.7.0 (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          mount="$RUNNER_TEMP/mounted"; mkdir -p "$mount"
+          hdiutil attach "$RUNNER_TEMP/media/${{ matrix.media }}" -nobrowse -readonly -mountpoint "$mount" >/dev/null
+          app=$(ls -d "$mount"/*.app | head -1)
+          exe=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")
+          sudo "$app/Contents/MacOS/$exe" -q -dir "/Applications/Open Integration Engine"
+          hdiutil detach "$mount" >/dev/null
+          echo "OIE_HOME=/Applications/Open Integration Engine" >> "$GITHUB_ENV"
+          sudo cat /Library/LaunchDaemons/com.oie.oieservice.plist
+          sudo launchctl print system/com.oie.oieservice 2>&1 | head -20 || true
+          sudo launchctl bootout system/com.oie.oieservice 2>&1 || true
+          for i in $(seq 1 120); do pgrep -f 'com\.mirth\.connect\.server\.launcher|Applications/Open Integration Engine/' >/dev/null || break; sleep 1; done
+          if pgrep -fl 'com\.mirth\.connect\.server\.launcher|Applications/Open Integration Engine/'; then echo "the 4.7.0 engine is still running"; exit 1; fi
+          echo "no engine running before the swap"
+
+      - name: Swap in the branch's engine
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then
+            sudo "$(command -v python)" .github/os-check/overlay.py "$OIE_HOME" "$RUNNER_TEMP/setup"
+          else
+            python .github/os-check/overlay.py "$OIE_HOME" "$RUNNER_TEMP/setup"
+          fi
+
+      - name: First start, channel and messages
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then powershell.exe -NoProfile -ExecutionPolicy Bypass -File .github/os-check/service.ps1 start; else bash .github/os-check/service.sh start; fi
+          python .github/os-check/engine_check.py populate "$OIE_HOME" "$CHANNEL_XML"
+      - name: Stop, database closed
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then powershell.exe -NoProfile -ExecutionPolicy Bypass -File .github/os-check/service.ps1 stop; else bash .github/os-check/service.sh stop; fi
+          python .github/os-check/engine_check.py stopped "$OIE_HOME"
+      - name: Second start, data back
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then powershell.exe -NoProfile -ExecutionPolicy Bypass -File .github/os-check/service.ps1 start; else bash .github/os-check/service.sh start; fi
+          python .github/os-check/engine_check.py after-restart "$OIE_HOME"
+      - name: Final stop, database closed
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then powershell.exe -NoProfile -ExecutionPolicy Bypass -File .github/os-check/service.ps1 stop; else bash .github/os-check/service.sh stop; fi
+          python .github/os-check/engine_check.py stopped "$OIE_HOME"
+
+      - name: Collect logs
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/evidence"
+          if [ -n "${OIE_HOME:-}" ]; then
+            if [ "$RUNNER_OS" = macOS ]; then sudo chmod -R a+rX "$OIE_HOME/logs" "$OIE_HOME/appdata" 2>/dev/null || true; fi
+            cp -R "$OIE_HOME/logs" "$RUNNER_TEMP/evidence/" 2>/dev/null || true
+            ls -la "$OIE_HOME" "$OIE_HOME/appdata" > "$RUNNER_TEMP/evidence/listing.txt" 2>&1 || true
+            cp "$OIE_HOME/appdata/mirthdb.trace.db" "$RUNNER_TEMP/evidence/" 2>/dev/null || true
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: evidence-${{ matrix.runner }}
+          path: ${{ runner.temp }}/evidence
+          retention-days: 14
+
+  unit-tests:
+    name: Unit tests, ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Windows x64, runner: windows-2025 }
+          - { name: Windows ARM64, runner: windows-11-arm }
+          - { name: macOS Apple silicon, runner: macos-15 }
+          - { name: macOS Intel, runner: macos-15-intel }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: branch
+      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6.0.1
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: The branch's H2 tests
+        working-directory: branch
+        run: |
+          ./gradlew :server:test --console=plain \
+            --tests com.mirth.connect.server.util.MapUtilTest \
+            --tests com.mirth.connect.server.util.ShippedDatabaseUrlTest \
+            --tests com.mirth.connect.server.MirthTest \
+            --tests com.mirth.connect.server.migration.ServerMigratorTest \
+            --tests com.mirth.connect.connectors.jdbc.TableMetadataReaderTest
+      - name: MapUtilTest again (engine issue 625 fails here on Windows with Derby)
+        working-directory: branch
+        run: ./gradlew :server:test --console=plain --rerun --tests com.mirth.connect.server.util.MapUtilTest
+      - name: Control, main with Derby, MapUtilTest twice (the second run is expected to fail on Windows)
+        if: runner.os == 'Windows'
+        continue-on-error: true
+        run: |
+          git clone --quiet https://github.com/OpenIntegrationEngine/engine.git main-control
+          cd main-control && git checkout --quiet ce697130065c9d9c50e260524442d3fe2f57ff78
+          ./gradlew :server:test --console=plain --tests com.mirth.connect.server.util.MapUtilTest && echo "control first run: passed"
+          ./gradlew :server:test --console=plain --rerun --tests com.mirth.connect.server.util.MapUtilTest && echo "control second run: passed" || { echo "control second run: FAILED, as engine issue 625 describes"; exit 1; }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: unit-tests-${{ matrix.runner }}
+          path: |
+            branch/server/build/test-results/test/*.xml
+            main-control/server/build/test-results/test/*.xml
+          retention-days: 14

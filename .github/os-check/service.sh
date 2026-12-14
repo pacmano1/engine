@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Starts or stops the installed engine's macOS service and waits for it (test branch only; Windows uses
+# service.ps1, since git may check this file out with CRLF there).
+# macOS: the launchd daemon com.oie.oieservice from /Library/LaunchDaemons; bootstrap starts it (RunAtLoad),
+# bootout stops it. launchd sends SIGKILL if the job has not exited within its ExitTimeOut after SIGTERM (the
+# plist's value, or launchd's own default), so the stop time is printed.
+# Usage: service.sh start|stop
+set -euo pipefail
+action=$1
+
+started=$(date +%s)
+engine_running() { pgrep -f 'com\.mirth\.connect\.server\.launcher|Applications/Open Integration Engine/' >/dev/null; }
+port_open() { nc -z 127.0.0.1 8443 >/dev/null 2>&1; }
+
+if [ "$action" = start ]; then
+    sudo launchctl bootstrap system /Library/LaunchDaemons/com.oie.oieservice.plist
+    sudo launchctl print system/com.oie.oieservice | grep -E '^[[:space:]]*(state|pid|exit timeout) =' || true
+    for _ in $(seq 1 300); do port_open && break; sleep 2; done
+    port_open || { echo "the engine did not open port 8443"; exit 1; }
+    pgrep -fl 'com\.mirth\.connect\.server\.launcher|Applications/Open Integration Engine/' | cut -c1-300 || true
+    echo "started: port 8443 open after $(( $(date +%s) - started )) s"
+elif [ "$action" = stop ]; then
+    sudo launchctl bootout system/com.oie.oieservice
+    for _ in $(seq 1 300); do engine_running || break; sleep 1; done
+    if engine_running; then echo "the engine process is still running"; exit 1; fi
+    echo "stopped: engine process gone after $(( $(date +%s) - started )) s"
+else
+    echo "usage: service.sh start|stop" >&2
+    exit 2
+fi
