@@ -23,7 +23,10 @@ jobs:
       - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6.0.1
         with:
           distribution: temurin
-          java-version: '21'
+          # The build asks for a Java 17 toolchain; 21 (listed last) runs Gradle.
+          java-version: |
+            17
+            21
       - name: Build without tests
         run: ./gradlew clean build -x test -x signSetupJars --console=plain
       - name: Pack server/setup
@@ -65,8 +68,8 @@ jobs:
           path: ${{ runner.temp }}/artifact
       - name: Unpack the branch's engine
         run: |
-          mkdir "$RUNNER_TEMP/setup"
-          tar -C "$RUNNER_TEMP/setup" -xzf "$RUNNER_TEMP/artifact/setup.tar.gz"
+          # Python, not tar: Git Bash's tar reads D:\... as a remote host.
+          python -c "import sys, tarfile; tarfile.open(sys.argv[1]).extractall(sys.argv[2], filter='tar')" "$RUNNER_TEMP/artifact/setup.tar.gz" "$RUNNER_TEMP/setup"
           ls "$RUNNER_TEMP/setup"
       - name: Download the 4.7.0 installer
         env:
@@ -173,7 +176,10 @@ jobs:
       - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6.0.1
         with:
           distribution: temurin
-          java-version: '21'
+          # The build asks for a Java 17 toolchain; 21 (listed last) runs Gradle.
+          java-version: |
+            17
+            21
       - name: The branch's H2 tests
         working-directory: branch
         run: |
@@ -183,9 +189,12 @@ jobs:
             --tests com.mirth.connect.server.MirthTest \
             --tests com.mirth.connect.server.migration.ServerMigratorTest \
             --tests com.mirth.connect.connectors.jdbc.TableMetadataReaderTest
+          mkdir -p "$RUNNER_TEMP/results/branch-h2-tests" && cp server/build/test-results/test/*.xml "$RUNNER_TEMP/results/branch-h2-tests/"
       - name: MapUtilTest again (engine issue 625 fails here on Windows with Derby)
         working-directory: branch
-        run: ./gradlew :server:test --console=plain --rerun --tests com.mirth.connect.server.util.MapUtilTest
+        run: |
+          ./gradlew :server:test --console=plain --rerun --tests com.mirth.connect.server.util.MapUtilTest
+          mkdir -p "$RUNNER_TEMP/results/branch-maputil-rerun" && cp server/build/test-results/test/*.xml "$RUNNER_TEMP/results/branch-maputil-rerun/"
       - name: Control, main with Derby, MapUtilTest twice (the second run is expected to fail on Windows)
         if: runner.os == 'Windows'
         continue-on-error: true
@@ -193,12 +202,13 @@ jobs:
           git clone --quiet https://github.com/OpenIntegrationEngine/engine.git main-control
           cd main-control && git checkout --quiet ce697130065c9d9c50e260524442d3fe2f57ff78
           ./gradlew :server:test --console=plain --tests com.mirth.connect.server.util.MapUtilTest && echo "control first run: passed"
-          ./gradlew :server:test --console=plain --rerun --tests com.mirth.connect.server.util.MapUtilTest && echo "control second run: passed" || { echo "control second run: FAILED, as engine issue 625 describes"; exit 1; }
+          mkdir -p "$RUNNER_TEMP/results/main-maputil-first" && cp server/build/test-results/test/*.xml "$RUNNER_TEMP/results/main-maputil-first/" || true
+          ./gradlew :server:test --console=plain --rerun --tests com.mirth.connect.server.util.MapUtilTest && echo "control second run: passed" || { echo "control second run: FAILED, as engine issue 625 describes"; rc=1; }
+          mkdir -p "$RUNNER_TEMP/results/main-maputil-rerun" && cp server/build/test-results/test/*.xml "$RUNNER_TEMP/results/main-maputil-rerun/" || true
+          exit ${rc:-0}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: unit-tests-${{ matrix.runner }}
-          path: |
-            branch/server/build/test-results/test/*.xml
-            main-control/server/build/test-results/test/*.xml
+          path: ${{ runner.temp }}/results
           retention-days: 14
