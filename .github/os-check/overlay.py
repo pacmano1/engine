@@ -7,6 +7,7 @@ appdata is removed, so the branch's engine starts on a new database. The test en
 the initial admin password admin.
 
 Usage: overlay.py <engine home> <staged server/setup>
+       overlay.py <engine home> --settings-only   (only the test settings, for the 4.7.0 control)
 """
 import pathlib
 import re
@@ -15,9 +16,11 @@ import sys
 
 KEEP_INSTALLED = {"oieserver", "oieserver.vmoptions", "oieservice.vmoptions"}
 
-home, staged = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+home = pathlib.Path(sys.argv[1])
+settings_only = sys.argv[2] == "--settings-only"
+staged = None if settings_only else pathlib.Path(sys.argv[2])
 print("installed:", sorted(p.name for p in home.iterdir()), flush=True)
-for entry in sorted(staged.iterdir()):
+for entry in [] if settings_only else sorted(staged.iterdir()):
     if entry.name in KEEP_INSTALLED:
         continue
     target = home / entry.name
@@ -29,12 +32,12 @@ for entry in sorted(staged.iterdir()):
         shutil.copytree(entry, target, symlinks=True)
     else:
         shutil.copy2(entry, target)
-if (home / "appdata").exists():
+if not settings_only and (home / "appdata").exists():
     shutil.rmtree(home / "appdata")
 print("after overlay:", sorted(p.name for p in home.iterdir()), flush=True)
 print("Derby jars left:", sorted(str(p.relative_to(home)) for p in home.rglob("derby*.jar")), flush=True)
 
-for name in sorted(KEEP_INSTALLED):
+for name in [] if settings_only else sorted(KEEP_INSTALLED):
     installed, branch = home / name, staged / name
     if installed.is_file() and branch.is_file():
         same = installed.read_bytes().replace(b"\r\n", b"\n") == branch.read_bytes().replace(b"\r\n", b"\n")

@@ -4,6 +4,7 @@ Usage:
   engine_check.py populate <engine home> <channel.xml>   first start: H2 in use, channel deployed, 20 HL7 messages
   engine_check.py after-restart <engine home>            second start: channel back, same messages and metadata, ids go on
   engine_check.py stopped <engine home>                  service stopped: database file there, closed cleanly
+  engine_check.py load <engine home> <channel.xml>       any database: channel deployed, 20 HL7 messages (4.7.0 control)
 """
 import json
 import os
@@ -99,12 +100,13 @@ def log_lines(home, needle):
 def main():
     phase, home = sys.argv[1], pathlib.Path(sys.argv[2])
     appdata = home / "appdata"
-    if phase == "populate":
+    if phase in ("populate", "load"):
         login()
         api("PUT", "/users/1/preferences/firstlogin", "false", "text/plain")
         print("startup lines:", log_lines(home, "with charset") or "none found under logs/", flush=True)
-        check((appdata / "mirthdb.mv.db").is_file(), f"{appdata / 'mirthdb.mv.db'} exists")
-        check(not (appdata / "mirthdb").exists(), "no Derby database folder appdata/mirthdb")
+        if phase == "populate":
+            check((appdata / "mirthdb.mv.db").is_file(), f"{appdata / 'mirthdb.mv.db'} exists")
+            check(not (appdata / "mirthdb").exists(), "no Derby database folder appdata/mirthdb")
         api("POST", "/channels", pathlib.Path(sys.argv[3]).read_text(encoding="utf-8"), "application/xml")
         api("POST", f"/channels/{CHANNEL}/_deploy?returnErrors=true")
         for i in range(1, COUNT + 1):

@@ -112,11 +112,17 @@ jobs:
           if pgrep -fl 'com\.mirth\.connect\.server\.launcher|Applications/Open Integration Engine/'; then echo "the 4.7.0 engine is still running"; exit 1; fi
           echo "no engine running before the swap"
 
-      - name: Control, 4.7.0 on Derby under launchd, stopped the same way (macOS)
+      - name: Control, 4.7.0 on Derby with the same channel and messages, stopped both ways (macOS)
         if: runner.os == 'macOS'
         run: |
+          sudo "$(command -v python)" .github/os-check/overlay.py "$OIE_HOME" --settings-only
           bash .github/os-check/service.sh start
+          python .github/os-check/engine_check.py load "$OIE_HOME" "$CHANNEL_XML"
+          echo "=== 4.7.0 stopped through launchd (bootout)"
           bash .github/os-check/service.sh stop
+          bash .github/os-check/service.sh start
+          echo "=== 4.7.0 stopped by SIGTERM straight to the engine"
+          bash .github/os-check/service.sh term
           sudo grep -h -E 'shutting down|successfully started' "$OIE_HOME/logs/mirth.log" | cut -c1-200 || true
 
       - name: Swap in the branch's engine
@@ -144,6 +150,16 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           if [ "$RUNNER_OS" = Windows ]; then powershell.exe -NoProfile -ExecutionPolicy Bypass -File .github/os-check/service.ps1 stop; else bash .github/os-check/service.sh term; fi
+          python .github/os-check/engine_check.py stopped "$OIE_HOME"
+
+      - name: With ExitTimeOut 60 in the plist, stop through launchd again (macOS)
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        run: |
+          sudo /usr/libexec/PlistBuddy -c 'Add :ExitTimeOut integer 60' /Library/LaunchDaemons/com.oie.oieservice.plist
+          sudo cat /Library/LaunchDaemons/com.oie.oieservice.plist
+          sudo launchctl bootout system/com.oie.oieservice 2>/dev/null || true
+          bash .github/os-check/service.sh start
+          bash .github/os-check/service.sh stop
           python .github/os-check/engine_check.py stopped "$OIE_HOME"
 
       - name: Collect logs
