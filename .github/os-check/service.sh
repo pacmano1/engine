@@ -24,6 +24,8 @@ wait_gone() {
 }
 
 if [ "$action" = start ]; then
+    # A job stopped by SIGTERM stays loaded, and bootstrap refuses a loaded job: unload it first.
+    sudo launchctl bootout system/com.oie.oieservice >/dev/null 2>&1 || true
     sudo launchctl bootstrap system /Library/LaunchDaemons/com.oie.oieservice.plist
     sleep 2
     echo "--- launchctl print system/com.oie.oieservice:"

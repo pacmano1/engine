@@ -152,13 +152,13 @@ jobs:
           if [ "$RUNNER_OS" = Windows ]; then powershell.exe -NoProfile -ExecutionPolicy Bypass -File .github/os-check/service.ps1 stop; else bash .github/os-check/service.sh term; fi
           python .github/os-check/engine_check.py stopped "$OIE_HOME"
 
-      - name: With ExitTimeOut 60 in the plist, stop through launchd again (macOS)
+      - name: With ExitTimeOut 60 in the plist, 20 more messages, stop through launchd again (macOS)
         if: ${{ !cancelled() && runner.os == 'macOS' }}
         run: |
           sudo /usr/libexec/PlistBuddy -c 'Add :ExitTimeOut integer 60' /Library/LaunchDaemons/com.oie.oieservice.plist
           sudo cat /Library/LaunchDaemons/com.oie.oieservice.plist
-          sudo launchctl bootout system/com.oie.oieservice 2>/dev/null || true
           bash .github/os-check/service.sh start
+          python .github/os-check/engine_check.py more "$OIE_HOME"
           bash .github/os-check/service.sh stop
           python .github/os-check/engine_check.py stopped "$OIE_HOME"
 

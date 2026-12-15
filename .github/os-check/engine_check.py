@@ -5,6 +5,7 @@ Usage:
   engine_check.py after-restart <engine home>            second start: channel back, same messages and metadata, ids go on
   engine_check.py stopped <engine home>                  service stopped: database file there, closed cleanly
   engine_check.py load <engine home> <channel.xml>       any database: channel deployed, 20 HL7 messages (4.7.0 control)
+  engine_check.py more <engine home>                     20 more HL7 messages to the deployed channel
 """
 import json
 import os
@@ -123,6 +124,12 @@ def main():
         check(count() == COUNT + 1, "a new message is stored after the restart")
         check(api("GET", f"/channels/{CHANNEL}/messages/maxMessageId")["long"] == COUNT + 1,
               f"message ids go on from {COUNT}")
+    elif phase == "more":
+        login()
+        before = count()
+        for i in range(before + 1, before + COUNT + 1):
+            api("POST", f"/channels/{CHANNEL}/messages", hl7(i), "text/plain")
+        check(count() == before + COUNT, f"{COUNT} more messages stored: {count()}")
     elif phase == "stopped":
         files = sorted(p.name for p in appdata.iterdir()) if appdata.is_dir() else []
         print("appdata:", files, flush=True)
